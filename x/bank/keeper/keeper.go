@@ -443,6 +443,11 @@ func (k BaseKeeper) setSupply(ctx context.Context, coin sdk.Coin) {
 	}
 }
 
+// SetSupply sets the supply for the given coin
+func (k BaseKeeper) SetSupply(ctx context.Context, coin sdk.Coin) {
+	k.setSupply(ctx, coin)
+}
+
 // trackDelegation tracks the delegation of the given account if it is a vesting account
 func (k BaseKeeper) trackDelegation(ctx context.Context, addr sdk.AccAddress, balance, amt sdk.Coins) error {
 	acc := k.ak.GetAccount(ctx, addr)

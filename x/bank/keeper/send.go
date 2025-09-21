@@ -71,6 +71,9 @@ type BaseSendKeeper struct {
 	authority string
 
 	sendRestriction *sendRestriction
+
+	// hooks
+	hooks types.BankHooks
 }
 
 func NewBaseSendKeeper(
@@ -295,13 +298,15 @@ func (k BaseSendKeeper) emitSendCoinsEvents(ctx context.Context, fromAddr, toAdd
 	return nil
 }
 
-// subUnlockedCoins removes the unlocked amt coins of the given account.
-// An error is returned if the resulting balance is negative.
-//
-// CONTRACT: The provided amount (amt) must be valid, non-negative coins.
-//
-// A coin_spent event is emitted after the operation.
+// subUnlockedCoins subtracts the unlocked coins of the given address by the specified amount.
 func (k BaseSendKeeper) subUnlockedCoins(ctx context.Context, addr sdk.AccAddress, amt sdk.Coins) error {
+	// Call BeforeSubAddCoins hook if not bypassed
+	if !types.HasBypassBankHooks(ctx) {
+		if err := k.BankHooks().BeforeSubAddCoins(ctx, addr, amt); err != nil {
+			return err
+		}
+	}
+
 	lockedCoins := k.LockedCoins(ctx, addr)
 
 	for _, coin := range amt {
@@ -344,11 +349,14 @@ func (k BaseSendKeeper) subUnlockedCoins(ctx context.Context, addr sdk.AccAddres
 }
 
 // addCoins increases the balance of the given address by the specified amount.
-//
-// CONTRACT: The provided amount (amt) must be valid, non-negative coins.
-//
-// It emits a coin_received event after the operation.
 func (k BaseSendKeeper) addCoins(ctx context.Context, addr sdk.AccAddress, amt sdk.Coins) error {
+	// Call BeforeSubAddCoins hook if not bypassed
+	if !types.HasBypassBankHooks(ctx) {
+		if err := k.BankHooks().BeforeSubAddCoins(ctx, addr, amt); err != nil {
+			return err
+		}
+	}
+
 	for _, coin := range amt {
 		balance := k.GetBalance(ctx, addr, coin.Denom)
 		newBalance := balance.Add(coin)
@@ -384,7 +392,25 @@ func (k BaseSendKeeper) UncheckedSetBalance(ctx context.Context, addr sdk.AccAdd
 		}
 		return nil
 	}
-	return k.Balances.Set(ctx, collections.Join(addr, balance.Denom), balance.Amount)
+
+	err := k.Balances.Set(ctx, collections.Join(addr, balance.Denom), balance.Amount)
+	if err != nil {
+		return err
+	}
+
+	// Call AfterSetBalance hook if not bypassed
+	if !types.HasBypassBankHooks(ctx) {
+		if err := k.BankHooks().AfterSetBalance(ctx, addr, balance); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// SetBalance sets the coin balance for an account by address.
+func (k BaseSendKeeper) SetBalance(ctx context.Context, addr sdk.AccAddress, balance sdk.Coin) error {
+	return k.UncheckedSetBalance(ctx, addr, balance)
 }
 
 // IsSendEnabledCoins checks the coins provided and returns an ErrSendDisabled
@@ -551,4 +577,21 @@ func (r *sendRestriction) apply(ctx context.Context, fromAddr, toAddr sdk.AccAdd
 		return toAddr, nil
 	}
 	return r.fn(ctx, fromAddr, toAddr, amt)
+}
+
+// BankHooks returns the bank hooks
+func (k BaseSendKeeper) BankHooks() types.BankHooks {
+	if k.hooks == nil {
+		return types.MultiBankHooks{}
+	}
+	return k.hooks
+}
+
+// SetBankHooks sets the bank hooks
+func (k *BaseSendKeeper) SetBankHooks(hooks types.BankHooks) *BaseSendKeeper {
+	if k.hooks != nil {
+		panic("cannot set bank hooks twice")
+	}
+	k.hooks = hooks
+	return k
 }
