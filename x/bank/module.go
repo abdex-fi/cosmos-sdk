@@ -312,10 +312,10 @@ func InvokeSetSendRestrictions(
 
 // InvokeSetBankHooks sets the bank hooks
 func InvokeSetBankHooks(
-	keeper *keeper.BaseKeeper,
+	keeper keeper.BaseKeeper,
 	bankHooks map[string]types.BankHooksWrapper,
 ) error {
-	if keeper == nil || bankHooks == nil {
+	if bankHooks == nil {
 		return nil
 	}
 
@@ -331,6 +331,6 @@ func InvokeSetBankHooks(
 		multiHooks = append(multiHooks, hook)
 	}
 
-	keeper.SetBankHooks(multiHooks)
+	(&keeper).SetBankHooks(multiHooks)
 	return nil
 }

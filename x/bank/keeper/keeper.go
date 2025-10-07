@@ -448,6 +448,13 @@ func (k BaseKeeper) SetSupply(ctx context.Context, coin sdk.Coin) {
 	k.setSupply(ctx, coin)
 }
 
+// SetBankHooks sets the bank hooks
+// This method is needed because BaseKeeper embeds BaseSendKeeper as a value,
+// so the pointer receiver method on BaseSendKeeper is not promoted to BaseKeeper
+func (k *BaseKeeper) SetBankHooks(hooks types.BankHooks) *BaseSendKeeper {
+	return k.BaseSendKeeper.SetBankHooks(hooks)
+}
+
 // trackDelegation tracks the delegation of the given account if it is a vesting account
 func (k BaseKeeper) trackDelegation(ctx context.Context, addr sdk.AccAddress, balance, amt sdk.Coins) error {
 	acc := k.ak.GetAccount(ctx, addr)
