@@ -839,38 +839,44 @@ func (d LegacyDec) MarshalYAML() (interface{}, error) {
 }
 
 // abdex: Marshal implements the gogo proto custom type interface.
+// Uses UTF-8 compatible encoding with proper sort order: -2 < -1 < 0 < 1 < 2
+// Format: [sign][3-digit length][hex content]
+// - sign: '0' for negative, '1' for positive/zero
+// - length: for positive use actual len, for negative use 255-len (so larger abs values sort first)
+// - content: hex encoding, for negative invert each hex char (0->f, 1->e, ..., f->0)
 func (d LegacyDec) Marshal() ([]byte, error) {
 	i := d.i
 	if i == nil {
 		i = new(big.Int)
 	}
 
-	// Use the ordered encoding instead of the default MarshalText
-	result := new(bytes.Buffer)
-
 	// Get the absolute value bytes
 	absI := new(big.Int).Abs(i)
 	rawBytes := absI.Bytes()
 
-	// Write length (fixed 1 byte, supports integers up to 255 bytes)
 	if len(rawBytes) > 255 {
 		return nil, errors.New("integer too large, exceeds 255 bytes")
 	}
 
+	result := new(bytes.Buffer)
+
 	if i.Sign() < 0 {
-		// For negative numbers: sign=0, inverted length, inverted content
-		result.WriteByte(0) // negative sign
-		// Length needs to be inverted: larger absolute values should come first (smaller in sort order)
-		result.WriteByte(255 - byte(len(rawBytes)))
-		// Content also needs to be inverted for proper ordering
+		// Negative number
+		result.WriteByte('0')
+		// Length inverted: larger absolute values get smaller length encoding (sort first)
+		result.WriteString(fmt.Sprintf("%03d", 255-len(rawBytes)))
+		// Content: invert each hex character
 		for _, b := range rawBytes {
-			result.WriteByte(255 - b)
+			inverted := 255 - b
+			result.WriteString(fmt.Sprintf("%02x", inverted))
 		}
 	} else {
-		// For positive or zero: sign=1, normal length, normal content
-		result.WriteByte(1)                   // positive sign
-		result.WriteByte(byte(len(rawBytes))) // normal length
-		result.Write(rawBytes)
+		// Positive or zero
+		result.WriteByte('1')
+		result.WriteString(fmt.Sprintf("%03d", len(rawBytes)))
+		for _, b := range rawBytes {
+			result.WriteString(fmt.Sprintf("%02x", b))
+		}
 	}
 
 	return result.Bytes(), nil
@@ -878,12 +884,6 @@ func (d LegacyDec) Marshal() ([]byte, error) {
 
 // abdex: MarshalTo implements the gogo proto custom type interface.
 func (d *LegacyDec) MarshalTo(data []byte) (n int, err error) {
-	i := d.i
-	if i == nil {
-		i = new(big.Int)
-	}
-
-	// For zero value, we still encode it properly using our ordered encoding
 	bz, err := d.Marshal()
 	if err != nil {
 		return 0, err
@@ -900,7 +900,7 @@ func (d *LegacyDec) MarshalTo(data []byte) (n int, err error) {
 // abdex: Unmarshal implements the gogo proto custom type interface.
 func (d *LegacyDec) Unmarshal(data []byte) error {
 	if len(data) == 0 {
-		d = nil
+		d.i = new(big.Int)
 		return nil
 	}
 
@@ -908,42 +908,60 @@ func (d *LegacyDec) Unmarshal(data []byte) error {
 		d.i = new(big.Int)
 	}
 
-	if len(data) < 2 {
+	// Minimum length: sign(1) + length(3) = 4
+	if len(data) < 4 {
 		return errors.New("invalid encoding: too short")
 	}
 
-	// Read sign byte
+	// Read sign
 	sign := data[0]
-
-	// Read length
-	var length int
-	if sign == 0 {
-		// Negative number: length was inverted during encoding
-		length = int(255 - data[1])
-	} else {
-		// Positive number: length is normal
-		length = int(data[1])
+	if sign != '0' && sign != '1' {
+		return errors.New("invalid encoding: invalid sign byte")
 	}
 
-	if len(data) < 2+length {
+	// Read length (3 decimal digits)
+	lengthStr := string(data[1:4])
+	encodedLen, err := strconv.Atoi(lengthStr)
+	if err != nil {
+		return fmt.Errorf("invalid encoding: invalid length: %w", err)
+	}
+
+	// Calculate actual byte length
+	var byteLen int
+	if sign == '0' {
+		byteLen = 255 - encodedLen
+	} else {
+		byteLen = encodedLen
+	}
+
+	// Hex content length should be 2 * byteLen
+	hexLen := byteLen * 2
+	if len(data) < 4+hexLen {
 		return errors.New("invalid encoding: content length mismatch")
 	}
 
-	// Read content
-	content := data[2 : 2+length]
+	hexContent := string(data[4 : 4+hexLen])
+
+	// Parse hex content
+	rawBytes := make([]byte, byteLen)
+	for i := 0; i < byteLen; i++ {
+		b, err := strconv.ParseUint(hexContent[i*2:i*2+2], 16, 8)
+		if err != nil {
+			return fmt.Errorf("invalid encoding: invalid hex content: %w", err)
+		}
+		rawBytes[i] = byte(b)
+	}
 
 	// Construct big.Int
-	if sign == 0 {
+	if sign == '0' {
 		// Negative number: content was inverted during encoding
-		inverted := make([]byte, len(content))
-		for i, b := range content {
-			inverted[i] = 255 - b
+		for i := range rawBytes {
+			rawBytes[i] = 255 - rawBytes[i]
 		}
-		d.i.SetBytes(inverted)
+		d.i.SetBytes(rawBytes)
 		d.i.Neg(d.i)
 	} else {
-		// Positive or zero: content is normal
-		d.i.SetBytes(content)
+		d.i.SetBytes(rawBytes)
 	}
 
 	if !d.IsInValidRange() {
@@ -954,8 +972,14 @@ func (d *LegacyDec) Unmarshal(data []byte) error {
 
 // Size implements the gogo proto custom type interface.
 func (d *LegacyDec) Size() int {
-	bz, _ := d.Marshal()
-	return len(bz)
+	i := d.i
+	if i == nil {
+		i = new(big.Int)
+	}
+	absI := new(big.Int).Abs(i)
+	rawBytes := absI.Bytes()
+	// Format: sign(1) + length(3) + hex content(2 * len)
+	return 1 + 3 + len(rawBytes)*2
 }
 
 // MarshalAmino Override Amino binary serialization by proxying to protobuf.
