@@ -840,7 +840,8 @@ func (d LegacyDec) MarshalYAML() (interface{}, error) {
 
 // abdex: Marshal implements the gogo proto custom type interface.
 // Uses UTF-8 compatible encoding with proper sort order: -2 < -1 < 0 < 1 < 2
-// Format: [sign][3-digit length][hex content]
+// Format: D[sign][3-digit length][hex content]
+// - prefix: 'D' to distinguish from BigInt string format
 // - sign: '0' for negative, '1' for positive/zero
 // - length: for positive use actual len, for negative use 255-len (so larger abs values sort first)
 // - content: hex encoding, for negative invert each hex char (0->f, 1->e, ..., f->0)
@@ -859,6 +860,7 @@ func (d LegacyDec) Marshal() ([]byte, error) {
 	}
 
 	result := new(bytes.Buffer)
+	result.WriteByte('D') // Prefix to distinguish from BigInt string
 
 	if i.Sign() < 0 {
 		// Negative number
@@ -898,6 +900,9 @@ func (d *LegacyDec) MarshalTo(data []byte) (n int, err error) {
 }
 
 // abdex: Unmarshal implements the gogo proto custom type interface.
+// Supports two formats:
+// 1. Abdex format: D[sign][3-digit length][hex content] - from KV store (starts with 'D')
+// 2. BigInt string: decimal digits like "5000000000000000000000" - from autocli/protobuf
 func (d *LegacyDec) Unmarshal(data []byte) error {
 	if len(data) == 0 {
 		d.i = new(big.Int)
@@ -908,25 +913,32 @@ func (d *LegacyDec) Unmarshal(data []byte) error {
 		d.i = new(big.Int)
 	}
 
-	// Minimum length: sign(1) + length(3) = 4
-	if len(data) < 4 {
-		return errors.New("invalid encoding: too short")
+	// Abdex format starts with 'D' prefix
+	if data[0] == 'D' {
+		return d.unmarshalAbdexFormat(data)
 	}
 
-	// Read sign
-	sign := data[0]
+	// Otherwise it's BigInt string format (from autocli/protobuf)
+	return d.unmarshalBigIntString(data)
+}
+
+func (d *LegacyDec) unmarshalAbdexFormat(data []byte) error {
+	// Format: D[sign][3-digit length][hex content]
+	if len(data) < 5 {
+		return errors.New("invalid abdex format: too short")
+	}
+
+	sign := data[1]
 	if sign != '0' && sign != '1' {
-		return errors.New("invalid encoding: invalid sign byte")
+		return errors.New("invalid abdex format: invalid sign byte")
 	}
 
-	// Read length (3 decimal digits)
-	lengthStr := string(data[1:4])
+	lengthStr := string(data[2:5])
 	encodedLen, err := strconv.Atoi(lengthStr)
 	if err != nil {
-		return fmt.Errorf("invalid encoding: invalid length: %w", err)
+		return fmt.Errorf("invalid abdex format: invalid length: %w", err)
 	}
 
-	// Calculate actual byte length
 	var byteLen int
 	if sign == '0' {
 		byteLen = 255 - encodedLen
@@ -934,27 +946,22 @@ func (d *LegacyDec) Unmarshal(data []byte) error {
 		byteLen = encodedLen
 	}
 
-	// Hex content length should be 2 * byteLen
-	hexLen := byteLen * 2
-	if len(data) < 4+hexLen {
-		return errors.New("invalid encoding: content length mismatch")
+	expectedLen := 5 + byteLen*2
+	if len(data) < expectedLen {
+		return errors.New("invalid abdex format: content too short")
 	}
 
-	hexContent := string(data[4 : 4+hexLen])
-
-	// Parse hex content
+	hexContent := string(data[5 : 5+byteLen*2])
 	rawBytes := make([]byte, byteLen)
 	for i := 0; i < byteLen; i++ {
 		b, err := strconv.ParseUint(hexContent[i*2:i*2+2], 16, 8)
 		if err != nil {
-			return fmt.Errorf("invalid encoding: invalid hex content: %w", err)
+			return fmt.Errorf("invalid abdex format: invalid hex content: %w", err)
 		}
 		rawBytes[i] = byte(b)
 	}
 
-	// Construct big.Int
 	if sign == '0' {
-		// Negative number: content was inverted during encoding
 		for i := range rawBytes {
 			rawBytes[i] = 255 - rawBytes[i]
 		}
@@ -970,6 +977,18 @@ func (d *LegacyDec) Unmarshal(data []byte) error {
 	return nil
 }
 
+func (d *LegacyDec) unmarshalBigIntString(data []byte) error {
+	i, ok := new(big.Int).SetString(string(data), 10)
+	if !ok {
+		return fmt.Errorf("invalid decimal string: %s", string(data))
+	}
+	d.i = i
+	if !d.IsInValidRange() {
+		return errors.New("decimal out of range")
+	}
+	return nil
+}
+
 // Size implements the gogo proto custom type interface.
 func (d *LegacyDec) Size() int {
 	i := d.i
@@ -978,8 +997,8 @@ func (d *LegacyDec) Size() int {
 	}
 	absI := new(big.Int).Abs(i)
 	rawBytes := absI.Bytes()
-	// Format: sign(1) + length(3) + hex content(2 * len)
-	return 1 + 3 + len(rawBytes)*2
+	// Format: prefix 'D'(1) + sign(1) + length(3) + hex content(2 * len)
+	return 1 + 1 + 3 + len(rawBytes)*2
 }
 
 // MarshalAmino Override Amino binary serialization by proxying to protobuf.

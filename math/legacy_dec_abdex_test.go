@@ -280,3 +280,91 @@ func TestEdgeCases(t *testing.T) {
 		require.True(t, smallest.Equal(decoded))
 	})
 }
+
+// TestUnmarshalBigIntString tests that Unmarshal correctly handles BigInt string format
+// This format is used by autocli when passing decimal values through protobuf
+func TestUnmarshalBigIntString(t *testing.T) {
+	testCases := []struct {
+		name     string
+		input    string
+		expected LegacyDec
+	}{
+		{
+			name:     "5000.0 as BigInt string",
+			input:    "5000000000000000000000", // 5000 * 10^18
+			expected: LegacyNewDec(5000),
+		},
+		{
+			name:     "0.3 as BigInt string",
+			input:    "300000000000000000", // 0.3 * 10^18
+			expected: LegacyNewDecWithPrec(3, 1),
+		},
+		{
+			name:     "zero",
+			input:    "0",
+			expected: LegacyZeroDec(),
+		},
+		{
+			name:     "negative value",
+			input:    "-1000000000000000000", // -1 * 10^18
+			expected: LegacyNewDec(-1),
+		},
+		{
+			name:     "1.0 as BigInt string",
+			input:    "1000000000000000000", // 1 * 10^18
+			expected: LegacyNewDec(1),
+		},
+		{
+			name:     "large value that could be confused with abdex format",
+			input:    "100412345678", // This should NOT be confused with abdex format
+			expected: LegacyDec{new(big.Int).SetInt64(100412345678)},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var decoded LegacyDec
+			err := decoded.Unmarshal([]byte(tc.input))
+			require.NoError(t, err)
+			require.True(t, tc.expected.Equal(decoded),
+				"Expected %v, got %v", tc.expected, decoded)
+		})
+	}
+}
+
+// TestUnmarshalFormatDetection tests that the correct format is detected
+func TestUnmarshalFormatDetection(t *testing.T) {
+	// Test that abdex format (starts with 'D') is correctly detected
+	t.Run("abdex format detection", func(t *testing.T) {
+		original := LegacyNewDec(12345)
+		bz, err := original.Marshal()
+		require.NoError(t, err)
+		require.Equal(t, byte('D'), bz[0], "Abdex format should start with 'D'")
+
+		var decoded LegacyDec
+		err = decoded.Unmarshal(bz)
+		require.NoError(t, err)
+		require.True(t, original.Equal(decoded))
+	})
+
+	// Test that BigInt string format is correctly detected
+	t.Run("BigInt string format detection", func(t *testing.T) {
+		// This is what autocli sends: the internal BigInt representation as a string
+		bigIntStr := "12345000000000000000000" // 12345 * 10^18
+		var decoded LegacyDec
+		err := decoded.Unmarshal([]byte(bigIntStr))
+		require.NoError(t, err)
+		require.True(t, LegacyNewDec(12345).Equal(decoded))
+	})
+
+	// Test that strings starting with '1' followed by digits are NOT confused with abdex format
+	t.Run("no false positive for BigInt starting with 1", func(t *testing.T) {
+		// "1000000000000000000" represents 1.0, not abdex format
+		bigIntStr := "1000000000000000000"
+		var decoded LegacyDec
+		err := decoded.Unmarshal([]byte(bigIntStr))
+		require.NoError(t, err)
+		require.True(t, LegacyNewDec(1).Equal(decoded),
+			"Should decode as 1.0, got %v", decoded)
+	})
+}
