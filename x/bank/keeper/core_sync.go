@@ -13,6 +13,5 @@ import (
 func (k BaseSendKeeper) SetBalanceBypass(ctx context.Context, addr sdk.AccAddress, balance sdk.Coin) error {
 	// Use WithBypassBankHooks to prevent hooks from being called
 	ctxWithBypass := types.WithBypassBankHooks(ctx)
-	return k.setBalance(ctxWithBypass, addr, balance)
+	return k.UncheckedSetBalance(ctxWithBypass, addr, balance)
 }
-

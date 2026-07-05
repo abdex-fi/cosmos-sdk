@@ -19,6 +19,17 @@ type msgServer struct {
 
 var _ types.MsgServer = msgServer{}
 
+func unwrapBaseKeeper(k Keeper) (*BaseKeeper, bool) {
+	switch base := k.(type) {
+	case *BaseKeeper:
+		return base, true
+	case BaseKeeper:
+		return &base, true
+	default:
+		return nil, false
+	}
+}
+
 // NewMsgServerImpl returns an implementation of the bank MsgServer interface
 // for the provided Keeper.
 func NewMsgServerImpl(keeper Keeper) types.MsgServer {
@@ -31,7 +42,7 @@ func (k msgServer) Send(goCtx context.Context, msg *types.MsgSend) (*types.MsgSe
 		err      error
 	)
 
-	if base, ok := k.Keeper.(*BaseKeeper); ok {
+	if base, ok := unwrapBaseKeeper(k.Keeper); ok {
 		from, err = base.ak.AddressCodec().StringToBytes(msg.FromAddress)
 		if err != nil {
 			return nil, sdkerrors.ErrInvalidAddress.Wrapf("invalid from address: %s", err)
@@ -108,7 +119,7 @@ func (k msgServer) MultiSend(goCtx context.Context, msg *types.MsgMultiSend) (*t
 	}
 
 	for _, out := range msg.Outputs {
-		if base, ok := k.Keeper.(*BaseKeeper); ok {
+		if base, ok := unwrapBaseKeeper(k.Keeper); ok {
 			accAddr, err := base.ak.AddressCodec().StringToBytes(out.Address)
 			if err != nil {
 				return nil, err
